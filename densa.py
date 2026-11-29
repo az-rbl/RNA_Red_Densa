@@ -1,7 +1,8 @@
 import tensorflow as tf
 import optuna
 from tensorflow.keras.datasets import mnist
-
+import mlflow
+import dagshub
 EPOCHS = 10
 
 
@@ -30,50 +31,43 @@ def create_optimizer(trial):
     optimizer = getattr(tf.optimizers, optimizer_selected)(**kwargs)    
     return optimizer
 
-# def learn(model, optimizer, dataset, mode="eval"):
-#     if mode =="train":
-#         model.compile(optimizer='adam',
-#         loss='sparse_categorical_crossentropy',
-#         metrics=['accuracy'])
-#         model.fit(dataset, epochs=5)
-#     if mode == "eval":
-
-
-
-
-
 
 
 def objective(trial):
     (x_train, y_train),(x_test, y_test) = mnist.load_data()
     x_train, x_test = x_train / 255.0, x_test / 255.0
-    train_ds = tf.data.Dataset.from_tensor_slices((x_train, y_train))
-    valid_ds = tf.data.Dataset.from_tensor_slices((x_test, y_test))
+    with mlflow.start_run(nested=True, run_name=f"trial_{trial.number}") as child_run:
+        model = create_model(trial)
+        optimizer = create_optimizer(trial)
+        mlflow.log_params(trial.params)
+        model.compile(optimizer=optimizer,
+                    loss='sparse_categorical_crossentropy',
+                        metrics=['accuracy'])
+        model.fit(x_train, y_train, epochs=EPOCHS)
+        _, accuracy = model.evaluate(x_test, y_test)
+        mlflow.log_metrics({"accuracy":accuracy})
+
+        return accuracy
 
 
-    model = create_model(trial)
-    optimizer = create_optimizer(trial)
-    model.compile(optimizer=optimizer,
-                  loss='sparse_categorical_crossentropy',
-                    metrics=['accuracy'])
-    model.fit(x_train, y_train, epochs=EPOCHS)
-    _, accuracy = model.evaluate(x_test, y_test)
+def study_run():
+    mlflow.tensorflow.autolog(checkpoint_save_best_only=False)
+    with mlflow.start_run(run_name="study") as run:
+        # Log the experiment settings
+        n_trials = 30
+        mlflow.log_param("n_trials", n_trials)
+    
+        study = optuna.create_study(direction="maximize")
+        study.optimize(objective, n_trials=n_trials)
+    
+        # Log the best trial and its run ID
+        mlflow.log_params(study.best_trial.params)
+        mlflow.log_metrics({"best_accuracy": study.best_value})
+        if best_run_id := study.best_trial.user_attrs.get("run_id"):
+            mlflow.log_param("best_child_run_id", best_run_id)
 
-
-    return accuracy
 
 
 if __name__ == "__main__":
-    study = optuna.create_study(direction="maximize")
-    study.optimize(objective, n_trials=100)
-
-    print("Number of finished trials: ", len(study.trials))
-
-    print("Best trial:")
-    trial = study.best_trial
-
-    print("  Value: ", trial.value)
-
-    print("  Params: ")
-    for key, value in trial.params.items():
-        print("    {}: {}".format(key, value))
+    dagshub.init(repo_owner='az-rbl', repo_name='my-first-repo', mlflow=True)
+    study_run()
